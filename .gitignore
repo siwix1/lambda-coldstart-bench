@@ -1,0 +1,17 @@
+# Rust
+lambdas/rust-handler/target/
+
+# Node
+node_modules/
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate*
+terraform/builds/
+terraform/.terraform.lock.hcl
+
+# Frontend
+frontend/dist/
+
+# OS
+.DS_Store
