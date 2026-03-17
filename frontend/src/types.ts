@@ -27,9 +27,15 @@ export interface BenchmarkResult {
   cold_starts: {
     rust: RuntimeResults;
     node: RuntimeResults;
+    llrt: RuntimeResults;
+    python: RuntimeResults;
+    c: RuntimeResults;
   };
   warm_starts: {
     rust: RuntimeResults;
     node: RuntimeResults;
+    llrt: RuntimeResults;
+    python: RuntimeResults;
+    c: RuntimeResults;
   };
 }

@@ -57,6 +57,7 @@ resource "aws_lambda_function" "node_handler" {
   role             = aws_iam_role.lambda_role.arn
   handler          = "index.handler"
   runtime          = "nodejs22.x"
+  architectures    = ["arm64"]
   filename         = data.archive_file.node_zip.output_path
   source_code_hash = data.archive_file.node_zip.output_base64sha256
   memory_size      = 128
@@ -67,11 +68,6 @@ resource "aws_lambda_function" "node_handler" {
       COLD_START_SEED = var.cold_start_seed
     }
   }
-}
-
-resource "aws_lambda_function_url" "node_url" {
-  function_name      = aws_lambda_function.node_handler.function_name
-  authorization_type = "NONE"
 }
 
 # --- Rust Lambda ---
@@ -87,6 +83,7 @@ resource "aws_lambda_function" "rust_handler" {
   role             = aws_iam_role.lambda_role.arn
   handler          = "bootstrap"
   runtime          = "provided.al2023"
+  architectures    = ["arm64"]
   filename         = data.archive_file.rust_zip.output_path
   source_code_hash = data.archive_file.rust_zip.output_base64sha256
   memory_size      = 128
@@ -99,9 +96,84 @@ resource "aws_lambda_function" "rust_handler" {
   }
 }
 
-resource "aws_lambda_function_url" "rust_url" {
-  function_name      = aws_lambda_function.rust_handler.function_name
-  authorization_type = "NONE"
+# --- Python Lambda ---
+
+data "archive_file" "python_zip" {
+  type        = "zip"
+  source_dir  = "${path.module}/../lambdas/python-handler"
+  output_path = "${path.module}/builds/python-handler.zip"
+}
+
+resource "aws_lambda_function" "python_handler" {
+  function_name    = "coldstart-bench-python"
+  role             = aws_iam_role.lambda_role.arn
+  handler          = "lambda_function.handler"
+  runtime          = "python3.13"
+  architectures    = ["arm64"]
+  filename         = data.archive_file.python_zip.output_path
+  source_code_hash = data.archive_file.python_zip.output_base64sha256
+  memory_size      = 128
+  timeout          = 30
+
+  environment {
+    variables = {
+      COLD_START_SEED = var.cold_start_seed
+    }
+  }
+}
+
+# --- LLRT Lambda ---
+# Requires running scripts/build-llrt.sh first to download the bootstrap binary
+
+data "archive_file" "llrt_zip" {
+  type        = "zip"
+  source_dir  = "${path.module}/builds/llrt-package"
+  output_path = "${path.module}/builds/llrt-handler.zip"
+}
+
+resource "aws_lambda_function" "llrt_handler" {
+  function_name    = "coldstart-bench-llrt"
+  role             = aws_iam_role.lambda_role.arn
+  handler          = "index.handler"
+  runtime          = "provided.al2023"
+  architectures    = ["arm64"]
+  filename         = data.archive_file.llrt_zip.output_path
+  source_code_hash = data.archive_file.llrt_zip.output_base64sha256
+  memory_size      = 128
+  timeout          = 30
+
+  environment {
+    variables = {
+      COLD_START_SEED = var.cold_start_seed
+    }
+  }
+}
+
+# --- C Lambda ---
+# Requires running scripts/build-c.sh first to compile the bootstrap binary
+
+data "archive_file" "c_zip" {
+  type        = "zip"
+  source_dir  = "${path.module}/builds/c-package"
+  output_path = "${path.module}/builds/c-handler.zip"
+}
+
+resource "aws_lambda_function" "c_handler" {
+  function_name    = "coldstart-bench-c"
+  role             = aws_iam_role.lambda_role.arn
+  handler          = "bootstrap"
+  runtime          = "provided.al2023"
+  architectures    = ["arm64"]
+  filename         = data.archive_file.c_zip.output_path
+  source_code_hash = data.archive_file.c_zip.output_base64sha256
+  memory_size      = 128
+  timeout          = 30
+
+  environment {
+    variables = {
+      COLD_START_SEED = var.cold_start_seed
+    }
+  }
 }
 
 # --- Benchmark orchestrator Lambda (Node.js) ---
@@ -117,6 +189,7 @@ resource "aws_lambda_function" "bench_orchestrator" {
   role             = aws_iam_role.lambda_role.arn
   handler          = "index.handler"
   runtime          = "nodejs22.x"
+  architectures    = ["arm64"]
   filename         = data.archive_file.bench_zip.output_path
   source_code_hash = data.archive_file.bench_zip.output_base64sha256
   memory_size      = 256
@@ -124,15 +197,13 @@ resource "aws_lambda_function" "bench_orchestrator" {
 
   environment {
     variables = {
-      RUST_FUNCTION_NAME = aws_lambda_function.rust_handler.function_name
-      NODE_FUNCTION_NAME = aws_lambda_function.node_handler.function_name
+      RUST_FUNCTION_NAME   = aws_lambda_function.rust_handler.function_name
+      NODE_FUNCTION_NAME   = aws_lambda_function.node_handler.function_name
+      LLRT_FUNCTION_NAME   = aws_lambda_function.llrt_handler.function_name
+      PYTHON_FUNCTION_NAME = aws_lambda_function.python_handler.function_name
+      C_FUNCTION_NAME      = aws_lambda_function.c_handler.function_name
     }
   }
-}
-
-resource "aws_lambda_function_url" "bench_url" {
-  function_name      = aws_lambda_function.bench_orchestrator.function_name
-  authorization_type = "NONE"
 }
 
 # Allow orchestrator to invoke + update the target lambdas
@@ -152,23 +223,59 @@ resource "aws_iam_role_policy" "orchestrator_invoke" {
         ]
         Resource = [
           aws_lambda_function.rust_handler.arn,
-          aws_lambda_function.node_handler.arn
+          aws_lambda_function.node_handler.arn,
+          aws_lambda_function.llrt_handler.arn,
+          aws_lambda_function.python_handler.arn,
+          aws_lambda_function.c_handler.arn
         ]
       }
     ]
   })
 }
 
+# --- API Gateway HTTP API ---
+
+resource "aws_apigatewayv2_api" "bench_api" {
+  name          = "coldstart-bench-api"
+  protocol_type = "HTTP"
+
+  cors_configuration {
+    allow_origins = ["*"]
+    allow_methods = ["POST", "OPTIONS"]
+    allow_headers = ["content-type"]
+    max_age       = 3600
+  }
+}
+
+resource "aws_apigatewayv2_integration" "bench_integration" {
+  api_id                 = aws_apigatewayv2_api.bench_api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.bench_orchestrator.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "bench_route" {
+  api_id    = aws_apigatewayv2_api.bench_api.id
+  route_key = "POST /bench"
+  target    = "integrations/${aws_apigatewayv2_integration.bench_integration.id}"
+}
+
+resource "aws_apigatewayv2_stage" "default" {
+  api_id      = aws_apigatewayv2_api.bench_api.id
+  name        = "$default"
+  auto_deploy = true
+}
+
+resource "aws_lambda_permission" "apigw_invoke" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.bench_orchestrator.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.bench_api.execution_arn}/*/*"
+}
+
 # --- Outputs ---
 
-output "node_lambda_url" {
-  value = aws_lambda_function_url.node_url.function_url
-}
-
-output "rust_lambda_url" {
-  value = aws_lambda_function_url.rust_url.function_url
-}
-
-output "bench_orchestrator_url" {
-  value = aws_lambda_function_url.bench_url.function_url
+output "bench_api_url" {
+  value = "${aws_apigatewayv2_api.bench_api.api_endpoint}/bench"
 }

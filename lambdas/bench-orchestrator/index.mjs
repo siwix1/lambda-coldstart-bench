@@ -6,7 +6,21 @@ import {
 } from "@aws-sdk/client-lambda";
 
 const lambda = new LambdaClient();
-const { RUST_FUNCTION_NAME, NODE_FUNCTION_NAME } = process.env;
+const {
+  RUST_FUNCTION_NAME,
+  NODE_FUNCTION_NAME,
+  LLRT_FUNCTION_NAME,
+  PYTHON_FUNCTION_NAME,
+  C_FUNCTION_NAME,
+} = process.env;
+
+const RUNTIMES = [
+  { key: "rust", functionName: RUST_FUNCTION_NAME },
+  { key: "node", functionName: NODE_FUNCTION_NAME },
+  { key: "llrt", functionName: LLRT_FUNCTION_NAME },
+  { key: "python", functionName: PYTHON_FUNCTION_NAME },
+  { key: "c", functionName: C_FUNCTION_NAME },
+];
 
 async function forceColdStart(functionName) {
   // Update an env var to force Lambda to create a new execution environment
@@ -59,37 +73,40 @@ async function invokeAndMeasure(functionName) {
 
 export const handler = async (event) => {
   const iterations = event.iterations || 5;
-  const results = { rust: [], node: [] };
+  const results = {};
+  const warmResults = {};
+
+  for (const rt of RUNTIMES) {
+    results[rt.key] = [];
+    warmResults[rt.key] = [];
+  }
 
   for (let i = 0; i < iterations; i++) {
-    // Force cold starts
-    await Promise.all([
-      forceColdStart(RUST_FUNCTION_NAME),
-      forceColdStart(NODE_FUNCTION_NAME),
-    ]);
+    // Force cold starts for all runtimes in parallel
+    await Promise.all(RUNTIMES.map((rt) => forceColdStart(rt.functionName)));
 
     // Small buffer after config update
     await new Promise((r) => setTimeout(r, 500));
 
-    // Invoke both in parallel
-    const [rustResult, nodeResult] = await Promise.all([
-      invokeAndMeasure(RUST_FUNCTION_NAME),
-      invokeAndMeasure(NODE_FUNCTION_NAME),
-    ]);
+    // Invoke all in parallel
+    const invocations = await Promise.all(
+      RUNTIMES.map((rt) => invokeAndMeasure(rt.functionName))
+    );
 
-    results.rust.push(rustResult);
-    results.node.push(nodeResult);
+    for (let j = 0; j < RUNTIMES.length; j++) {
+      results[RUNTIMES[j].key].push(invocations[j]);
+    }
   }
 
   // Also do warm invocations
-  const warmResults = { rust: [], node: [] };
   for (let i = 0; i < iterations; i++) {
-    const [rustResult, nodeResult] = await Promise.all([
-      invokeAndMeasure(RUST_FUNCTION_NAME),
-      invokeAndMeasure(NODE_FUNCTION_NAME),
-    ]);
-    warmResults.rust.push(rustResult);
-    warmResults.node.push(nodeResult);
+    const invocations = await Promise.all(
+      RUNTIMES.map((rt) => invokeAndMeasure(rt.functionName))
+    );
+
+    for (let j = 0; j < RUNTIMES.length; j++) {
+      warmResults[RUNTIMES[j].key].push(invocations[j]);
+    }
   }
 
   const summarize = (arr, key) => {
@@ -105,29 +122,24 @@ export const handler = async (event) => {
     };
   };
 
+  const cold_starts = {};
+  const warm_starts = {};
+
+  for (const rt of RUNTIMES) {
+    cold_starts[rt.key] = {
+      init_duration: summarize(results[rt.key], "init_duration_ms"),
+      total_latency: summarize(results[rt.key], "total_latency_ms"),
+      raw: results[rt.key],
+    };
+    warm_starts[rt.key] = {
+      total_latency: summarize(warmResults[rt.key], "total_latency_ms"),
+      raw: warmResults[rt.key],
+    };
+  }
+
   return {
     iterations,
-    cold_starts: {
-      rust: {
-        init_duration: summarize(results.rust, "init_duration_ms"),
-        total_latency: summarize(results.rust, "total_latency_ms"),
-        raw: results.rust,
-      },
-      node: {
-        init_duration: summarize(results.node, "init_duration_ms"),
-        total_latency: summarize(results.node, "total_latency_ms"),
-        raw: results.node,
-      },
-    },
-    warm_starts: {
-      rust: {
-        total_latency: summarize(warmResults.rust, "total_latency_ms"),
-        raw: warmResults.rust,
-      },
-      node: {
-        total_latency: summarize(warmResults.node, "total_latency_ms"),
-        raw: warmResults.node,
-      },
-    },
+    cold_starts,
+    warm_starts,
   };
 };
