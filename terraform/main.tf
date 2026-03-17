@@ -76,13 +76,19 @@ resource "aws_lambda_function_url" "node_url" {
 
 # --- Rust Lambda ---
 
+data "archive_file" "rust_zip" {
+  type        = "zip"
+  source_file = "${path.module}/builds/bootstrap"
+  output_path = "${path.module}/builds/rust-handler.zip"
+}
+
 resource "aws_lambda_function" "rust_handler" {
   function_name    = "coldstart-bench-rust"
   role             = aws_iam_role.lambda_role.arn
   handler          = "bootstrap"
   runtime          = "provided.al2023"
-  filename         = "${path.module}/builds/rust-handler.zip"
-  source_code_hash = filebase64sha256("${path.module}/builds/rust-handler.zip")
+  filename         = data.archive_file.rust_zip.output_path
+  source_code_hash = data.archive_file.rust_zip.output_base64sha256
   memory_size      = 128
   timeout          = 30
 

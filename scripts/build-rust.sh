@@ -9,11 +9,8 @@ cd "$PROJECT_ROOT/lambdas/rust-handler"
 echo "Building Rust Lambda for AL2023 (aarch64)..."
 cargo lambda build --release --arm64
 
-echo "Packaging zip..."
+echo "Copying bootstrap binary..."
 mkdir -p "$PROJECT_ROOT/terraform/builds"
-cp target/lambda/rust-handler/bootstrap /tmp/bootstrap
-cd /tmp
-zip -j "$PROJECT_ROOT/terraform/builds/rust-handler.zip" bootstrap
-rm bootstrap
+cp target/lambda/rust-handler/bootstrap "$PROJECT_ROOT/terraform/builds/bootstrap"
 
-echo "Done! Rust Lambda packaged at terraform/builds/rust-handler.zip"
+echo "Done! Bootstrap binary at terraform/builds/bootstrap"
